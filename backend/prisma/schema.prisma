@@ -1,0 +1,159 @@
+// Prisma schema for Rent & Flatmate Finder
+// Default datasource is SQLite for zero-config local/dev setup.
+// For production, set DATABASE_URL to a Postgres/MySQL connection string
+// and change provider to "postgresql" / "mysql" (see README).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  TENANT
+  OWNER
+  ADMIN
+}
+
+enum ListingStatus {
+  ACTIVE
+  FILLED
+}
+
+enum InterestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+}
+
+enum RoomType {
+  PRIVATE_ROOM
+  SHARED_ROOM
+  ENTIRE_PLACE
+  STUDIO
+}
+
+enum FurnishingStatus {
+  FURNISHED
+  SEMI_FURNISHED
+  UNFURNISHED
+}
+
+enum ScoreSource {
+  LLM
+  RULE_BASED
+}
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String
+  name          String
+  role          Role
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Owner side
+  listings      Listing[]        @relation("OwnerListings")
+
+  // Tenant side
+  tenantProfile TenantProfile?
+  interests     Interest[]       @relation("TenantInterests")
+
+  messagesSent  Message[]        @relation("SentMessages")
+
+  @@index([role])
+}
+
+model TenantProfile {
+  id                String   @id @default(cuid())
+  userId            String   @unique
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  preferredLocation String
+  budgetMin         Int
+  budgetMax         Int
+  moveInDate        DateTime
+  notes             String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  matches           Match[]
+  interests         Interest[]
+}
+
+model Listing {
+  id              String            @id @default(cuid())
+  ownerId         String
+  owner           User              @relation("OwnerListings", fields: [ownerId], references: [id], onDelete: Cascade)
+  title           String
+  location        String
+  rent            Int
+  availableFrom   DateTime
+  roomType        RoomType
+  furnishing      FurnishingStatus
+  description     String?
+  photos          String            @default("[]") // JSON-encoded array of photo URLs
+  status          ListingStatus     @default(ACTIVE)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  matches         Match[]
+  interests       Interest[]
+
+  @@index([status])
+  @@index([location])
+}
+
+// Cached AI (or rule-based fallback) compatibility score for a tenant-listing pair.
+// Computed once and stored; not recomputed on every request per spec.
+model Match {
+  id              String        @id @default(cuid())
+  tenantProfileId String
+  tenantProfile   TenantProfile @relation(fields: [tenantProfileId], references: [id], onDelete: Cascade)
+  listingId       String
+  listing         Listing       @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  score           Int           // 0-100
+  explanation     String
+  source          ScoreSource   @default(RULE_BASED)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@unique([tenantProfileId, listingId])
+  @@index([listingId])
+}
+
+model Interest {
+  id              String         @id @default(cuid())
+  tenantId        String
+  tenant          User           @relation("TenantInterests", fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantProfileId String
+  tenantProfile   TenantProfile  @relation(fields: [tenantProfileId], references: [id], onDelete: Cascade)
+  listingId       String
+  listing         Listing        @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  status          InterestStatus @default(PENDING)
+  compatScore     Int?           // snapshot of score at time of expressing interest
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  messages        Message[]
+
+  @@unique([tenantId, listingId])
+  @@index([status])
+}
+
+// Chat messages are scoped to an accepted Interest (i.e. a tenant-listing "conversation").
+model Message {
+  id          String   @id @default(cuid())
+  interestId  String
+  interest    Interest @relation(fields: [interestId], references: [id], onDelete: Cascade)
+  senderId    String
+  sender      User     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  content     String
+  createdAt   DateTime @default(now())
+
+  @@index([interestId])
+}
